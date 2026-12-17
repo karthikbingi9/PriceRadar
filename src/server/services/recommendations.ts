@@ -1,4 +1,4 @@
-import { DEMO_CATALOG } from '../../shared/catalogData.ts';
+import { catalogStore } from './catalogStore.ts';
 import { formatINR } from '../../shared/formatters.ts';
 import { analyzeVariantPricing } from '../../shared/priceAnalysis.ts';
 
@@ -31,13 +31,14 @@ export async function getSmartRecommendations(options: {
 }> {
   const candidates: SmartRecommendation[] = [];
 
-  for (const product of DEMO_CATALOG) {
+  for (const product of catalogStore.getAllProducts()) {
     if (options.excludeProductId && product.id === options.excludeProductId) continue;
     if (options.category && options.category !== 'all' && product.category !== options.category) {
       continue;
     }
 
     const variant = product.variants[0];
+    if (!variant) continue;
     const analysis = analyzeVariantPricing(variant, '90d');
     if (analysis.currentLowestInPaise === null) continue;
     if (options.budgetInPaise && analysis.currentLowestInPaise > options.budgetInPaise) continue;

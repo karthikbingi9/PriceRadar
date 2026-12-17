@@ -159,3 +159,82 @@ export function searchCatalogProducts(products: ProductRecord[], rawQuery: strin
 
   return results.sort((a, b) => b.score - a.score);
 }
+
+export interface ParsedSearchIntent {
+  cleanQuery: string;
+  maxPriceRupees?: number;
+  minPriceRupees?: number;
+  inferredCategory?: string;
+}
+
+export function parseNaturalLanguageQuery(rawQuery: string): ParsedSearchIntent {
+  let working = rawQuery.trim();
+  let maxPriceRupees: number | undefined;
+  let minPriceRupees: number | undefined;
+
+  const underMatch = working.match(/\b(?:under|below|less than|upto|up to)\s*₹?\s*(\d{3,7})\b/i);
+  if (underMatch) {
+    maxPriceRupees = Number(underMatch[1]);
+    working = working.replace(underMatch[0], ' ').trim();
+  }
+
+  const aboveMatch = working.match(/\b(?:above|over|more than)\s*₹?\s*(\d{3,7})\b/i);
+  if (aboveMatch) {
+    minPriceRupees = Number(aboveMatch[1]);
+    working = working.replace(aboveMatch[0], ' ').trim();
+  }
+
+  let inferredCategory: string | undefined;
+  if (/\b(?:phone|phones|smartphone|smartphones|5g mobile)\b/i.test(working)) {
+    inferredCategory = 'smartphones';
+  } else if (/\b(?:laptop|laptops|notebook|ultrabook|macbook)\b/i.test(working)) {
+    inferredCategory = 'laptops';
+  } else if (/\b(?:shoes|sneakers|running shoes|footwear)\b/i.test(working)) {
+    inferredCategory = 'fashion';
+  }
+
+  return {
+    cleanQuery: working.replace(/\s+/g, ' ').trim(),
+    maxPriceRupees,
+    minPriceRupees,
+    inferredCategory,
+  };
+}
+
+export function suggestQueryCorrection(
+  products: ProductRecord[],
+  rawQuery: string
+): string | null {
+  const qTokens = tokenize(rawQuery);
+  if (qTokens.length === 0) return null;
+
+  const vocab = new Set<string>();
+  for (const p of products) {
+    tokenize(`${p.brand} ${p.name} ${p.categoryLabel}`).forEach((t) => {
+      if (t.length >= 4) vocab.add(t);
+    });
+  }
+
+  const correctedTokens: string[] = [];
+  let changed = false;
+  for (const qt of qTokens) {
+    if (vocab.has(qt) || qt.length < 4) {
+      correctedTokens.push(qt);
+      continue;
+    }
+    let bestMatch = qt;
+    let bestDist = 3;
+    for (const candidate of vocab) {
+      const dist = levenshtein(qt, candidate);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestMatch = candidate;
+      }
+    }
+    if (bestMatch !== qt) changed = true;
+    correctedTokens.push(bestMatch);
+  }
+
+  return changed ? correctedTokens.join(' ') : null;
+}
+

@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { areVariantsCompatible, searchCatalogProducts } from './matching';
+import {
+  areVariantsCompatible,
+  parseNaturalLanguageQuery,
+  searchCatalogProducts,
+  suggestQueryCorrection,
+} from './matching';
 import { DEMO_CATALOG } from './catalogData';
 
 test('areVariantsCompatible rejects differing model numbers and differing storage configurations', () => {
@@ -30,4 +35,16 @@ test('searchCatalogProducts matches approved Amazon product URL', () => {
   const urlMatch = searchCatalogProducts(DEMO_CATALOG, 'https://www.amazon.in/dp/B09XS7JWHH');
   assert.equal(urlMatch.length, 1);
   assert.equal(urlMatch[0].product.id, 'prod-sony-xm5');
+});
+
+test('parseNaturalLanguageQuery extracts max/min price constraints and inferred categories', () => {
+  const parsed = parseNaturalLanguageQuery('best laptop under 85000');
+  assert.equal(parsed.maxPriceRupees, 85000);
+  assert.equal(parsed.inferredCategory, 'laptops');
+  assert.equal(parsed.cleanQuery, 'best laptop');
+});
+
+test('suggestQueryCorrection suggests closest vocabulary correction for typos', () => {
+  const suggestion = suggestQueryCorrection(DEMO_CATALOG, 'iphne');
+  assert.equal(suggestion, 'iphone');
 });

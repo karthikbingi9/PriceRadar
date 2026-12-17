@@ -6,16 +6,18 @@ import {
   BookmarkCheck,
   Check,
   CheckCircle2,
+  Clock,
   ExternalLink,
   GitCompareArrows,
   Link2,
+  ShieldCheck,
   Star,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { DEMO_CATALOG } from '../shared/catalogData';
 import { calculateDiscountPct, formatINR, formatRelativeDate } from '../shared/formatters';
 import { areVariantsCompatible } from '../shared/matching';
-import { analyzeVariantPricing } from '../shared/priceAnalysis';
+import { analyzeVariantPricing, getListingTotalCostInPaise, isListingStale } from '../shared/priceAnalysis';
 import { GlassPanel, ProductVisual, SkeletonCard } from '../components/LiquidGlassPrimitives';
 import { PriceHistoryChart } from '../components/PriceHistoryChart';
 import type { ProductRecord } from '../shared/types';
@@ -124,6 +126,9 @@ export function ProductDetailPage({
 
   const isSaved = watchlist.some((w) => w.variantId === variant.variantId);
   const isCompared = compareIds.includes(variant.variantId);
+  const hasLiveSource = variant.listings.some((l) => l.sourceMode === 'authorized_live_api');
+  const warrantyLabel =
+    variant.warrantyInfo || variant.listings.find((l) => l.warrantyInfo)?.warrantyInfo;
 
   const handleOutboundClick = async (retailerId: string) => {
     try {
@@ -165,14 +170,24 @@ export function ProductDetailPage({
   return (
     <div className="px-4 sm:px-6 pt-8 max-w-7xl mx-auto space-y-10">
       {/* Breadcrumb */}
-      <nav aria-label="Breadcrumb" className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-2">
+      <nav aria-label="Breadcrumb" className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-2">
         <button type="button" onClick={() => onNavigate('/')} className="hover:text-slate-900 dark:hover:text-white">
           Home
         </button>
         <span aria-hidden="true">/</span>
-        <button type="button" onClick={() => onNavigate('/categories')} className="hover:text-slate-900 dark:hover:text-white">
+        <button
+          type="button"
+          onClick={() => onNavigate(`/search?category=${encodeURIComponent(product.category)}`)}
+          className="hover:text-slate-900 dark:hover:text-white"
+        >
           {product.categoryLabel}
         </button>
+        {product.subcategory && (
+          <>
+            <span aria-hidden="true">/</span>
+            <span>{product.subcategory}</span>
+          </>
+        )}
         <span aria-hidden="true">/</span>
         <span className="text-slate-900 dark:text-white font-medium">{product.name}</span>
       </nav>
@@ -207,7 +222,7 @@ export function ProductDetailPage({
                         : 'bg-white/60 dark:bg-white/5 text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-white/10'
                     }`}
                   >
-                    {[v.storage, v.color].filter(Boolean).join(' · ')}
+                    {[v.storage, v.ram, v.size, v.packQuantity, v.color].filter(Boolean).join(' · ')}
                   </button>
                 ))}
               </div>
@@ -218,7 +233,7 @@ export function ProductDetailPage({
         <div className="lg:col-span-7 space-y-6">
           <div className="space-y-2">
             <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-2">
-              <span>{product.brand}</span>
+              <span className="font-semibold text-slate-700 dark:text-slate-200">{product.brand}</span>
               <span aria-hidden="true">·</span>
               <span>Model {variant.modelNumber}</span>
               {variant.asin && (
@@ -227,15 +242,57 @@ export function ProductDetailPage({
                   <span className="font-mono-num">ASIN {variant.asin}</span>
                 </>
               )}
+              {variant.fsn && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono-num">FSN {variant.fsn}</span>
+                </>
+              )}
+              {(variant.ean || variant.gtin || variant.upc) && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono-num">
+                    GTIN/EAN {variant.ean ?? variant.gtin ?? variant.upc}
+                  </span>
+                </>
+              )}
               <span aria-hidden="true">·</span>
-              <span>Demonstration Mode</span>
+              <span
+                className={`inline-flex items-center gap-1 font-medium ${
+                  analysis.freshnessStatus === 'current'
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : analysis.freshnessStatus === 'stale'
+                      ? 'text-amber-700 dark:text-amber-400'
+                      : 'text-red-600 dark:text-red-400'
+                }`}
+              >
+                <Clock className="w-3 h-3" />
+                {analysis.freshnessStatus === 'current'
+                  ? 'Fresh (<=24h)'
+                  : analysis.freshnessStatus === 'stale'
+                    ? 'Stale (>24h)'
+                    : 'Unavailable'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>{hasLiveSource ? 'Authorized Live API' : 'Demonstration Mode'}</span>
             </div>
             <h1 className="font-display text-3xl sm:text-4xl font-bold text-slate-900 dark:text-white">
-              {product.name} ({[variant.storage, variant.color].filter(Boolean).join(', ')})
+              {product.name}{' '}
+              {[variant.storage, variant.ram, variant.size, variant.packQuantity, variant.color].filter(Boolean).length > 0 && (
+                <span>
+                  ({[variant.storage, variant.ram, variant.size, variant.packQuantity, variant.color].filter(Boolean).join(', ')})
+                </span>
+              )}
             </h1>
             <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
               {product.shortDescription}
             </p>
+            {warrantyLabel && (
+              <div className="text-xs text-slate-600 dark:text-slate-400 inline-flex items-center gap-1.5 pt-0.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Warranty: {warrantyLabel}</span>
+              </div>
+            )}
           </div>
 
           {/* Best Price & Quick Actions */}
@@ -243,11 +300,11 @@ export function ProductDetailPage({
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
                 <div className="text-xs text-slate-500 dark:text-slate-400">
-                  Lowest Available Price ({analysis.bestRetailerName})
+                  Lowest Total Landed Price ({analysis.bestRetailerName})
                 </div>
-                <div className="flex items-baseline gap-3 mt-1">
+                <div className="flex flex-wrap items-baseline gap-3 mt-1">
                   <span className="font-mono-num text-3xl font-extrabold text-slate-900 dark:text-white">
-                    {formatINR(analysis.currentLowestInPaise)}
+                    {formatINR(analysis.bestTotalCostInPaise ?? analysis.currentLowestInPaise)}
                   </span>
                   {analysis.discountVsMrpPct > 0 && (
                     <span className="text-sm font-semibold text-emerald-700 dark:text-emerald-400">
@@ -255,6 +312,11 @@ export function ProductDetailPage({
                     </span>
                   )}
                 </div>
+                {analysis.priceDifferenceInPaise !== null && analysis.priceDifferenceInPaise > 0 && (
+                  <div className="text-xs font-medium text-emerald-700 dark:text-emerald-400 mt-1 font-mono-num">
+                    Save {formatINR(analysis.priceDifferenceInPaise)} ({analysis.savingsPctVsSecondBest}%) vs next cheapest retailer
+                  </div>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -324,11 +386,17 @@ export function ProductDetailPage({
             {/* Retailer Comparison Table */}
             <div className="space-y-2.5 pt-2">
               {variant.listings.map((listing) => {
+                const totalCostInPaise = getListingTotalCostInPaise(listing);
+                const deliveryPaise = Math.max(0, listing.deliveryChargeInPaise ?? 0);
                 const isLowest =
                   listing.inStock &&
-                  listing.currentPriceInPaise !== null &&
-                  listing.currentPriceInPaise === analysis.currentLowestInPaise;
+                  totalCostInPaise !== null &&
+                  totalCostInPaise === analysis.bestTotalCostInPaise;
                 const disc = calculateDiscountPct(listing.currentPriceInPaise, listing.mrpInPaise);
+                const stale = isListingStale(
+                  listing.lastUpdated,
+                  Math.max(Date.now(), Date.parse('2026-12-17T04:00:00.000Z'))
+                );
                 return (
                   <div
                     key={listing.retailerId}
@@ -339,13 +407,18 @@ export function ProductDetailPage({
                     }`}
                   >
                     <div className="space-y-1">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="font-semibold text-sm text-slate-900 dark:text-white">
                           {listing.retailerName}
                         </span>
                         {isLowest && (
                           <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-                            <CheckCircle2 className="w-3.5 h-3.5" /> Best Price
+                            <CheckCircle2 className="w-3.5 h-3.5" /> Best Total Price
+                          </span>
+                        )}
+                        {stale && listing.inStock && (
+                          <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                            Stale (&gt;24h)
                           </span>
                         )}
                       </div>
@@ -355,6 +428,10 @@ export function ProductDetailPage({
                         <span>{listing.stockLabel}</span>
                         <span aria-hidden="true">·</span>
                         <span>{listing.deliveryEstimate}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono-num">
+                          {deliveryPaise > 0 ? `+ ${formatINR(deliveryPaise)} delivery` : 'Free delivery'}
+                        </span>
                         {listing.rating && (
                           <>
                             <span aria-hidden="true">·</span>
@@ -365,19 +442,37 @@ export function ProductDetailPage({
                           </>
                         )}
                       </div>
-                      <div className="text-[11px] text-slate-400">
-                        Last verified: {formatRelativeDate(listing.lastUpdated)}
+                      <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-2">
+                        <span>Last verified: {formatRelativeDate(listing.lastUpdated)}</span>
+                        {listing.officialProductUrl && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <a
+                              href={listing.officialProductUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-slate-600 dark:text-slate-300 hover:underline"
+                            >
+                              Official Listing
+                            </a>
+                          </>
+                        )}
                       </div>
                     </div>
 
                     <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0">
                       <div className="text-right">
                         <div className="font-mono-num text-lg font-bold text-slate-900 dark:text-white">
-                          {formatINR(listing.currentPriceInPaise)}
+                          {formatINR(totalCostInPaise)}
                         </div>
+                        {deliveryPaise > 0 && listing.currentPriceInPaise !== null && (
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
+                            Base {formatINR(listing.currentPriceInPaise)}
+                          </div>
+                        )}
                         {disc > 0 && (
                           <div className="text-[11px] text-emerald-700 dark:text-emerald-400">
-                            Save {disc}%
+                            Save {disc}% vs MRP
                           </div>
                         )}
                       </div>
@@ -641,16 +736,30 @@ export function ProductDetailPage({
 
 export function ComparePage({ onNavigate }: { onNavigate: (path: string) => void }) {
   const { compareIds, toggleCompareVariant, clearCompare } = useApp();
+  const [catalogProducts, setCatalogProducts] = useState<ProductRecord[]>(DEMO_CATALOG);
+
+  useEffect(() => {
+    fetch('/api/products?limit=100')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.items) && data.items.length > 0) {
+          setCatalogProducts(data.items as ProductRecord[]);
+        }
+      })
+      .catch(() => {
+        // Keep initial seed catalog fallback
+      });
+  }, []);
 
   const allVariants = useMemo(() => {
-    return DEMO_CATALOG.flatMap((product) =>
+    return catalogProducts.flatMap((product) =>
       product.variants.map((variant) => ({
         product,
         variant,
         analysis: analyzeVariantPricing(variant, '90d'),
       }))
     );
-  }, []);
+  }, [catalogProducts]);
 
   const selectedItems = useMemo(() => {
     return compareIds
@@ -693,12 +802,12 @@ export function ComparePage({ onNavigate }: { onNavigate: (path: string) => void
             onChange={(e) => {
               if (e.target.value) toggleCompareVariant(e.target.value);
             }}
-            className="rounded-xl liquid-glass px-3 py-2 text-xs font-medium text-slate-900 dark:text-white"
+            className="rounded-xl liquid-glass px-3 py-2 text-xs font-medium text-slate-900 dark:text-white max-w-xs"
           >
             <option value="">+ Add Variant ({compareIds.length}/4)</option>
             {allVariants.map(({ product, variant }) => (
               <option key={variant.variantId} value={variant.variantId}>
-                {product.name} ({[variant.storage, variant.color].filter(Boolean).join(', ')})
+                {product.name} ({[variant.storage, variant.size, variant.packQuantity, variant.color].filter(Boolean).join(', ')})
               </option>
             ))}
           </select>
@@ -773,7 +882,7 @@ export function ComparePage({ onNavigate }: { onNavigate: (path: string) => void
                         {product.name}
                       </button>
                       <div className="text-xs text-slate-500 dark:text-slate-400 font-normal">
-                        {[variant.storage, variant.color].filter(Boolean).join(' · ')}
+                        {[variant.storage, variant.size, variant.packQuantity, variant.color].filter(Boolean).join(' · ')}
                       </div>
                       <button
                         type="button"
@@ -790,14 +899,28 @@ export function ComparePage({ onNavigate }: { onNavigate: (path: string) => void
             <tbody className="divide-y divide-slate-200/60 dark:divide-white/10 text-sm">
               <tr>
                 <td className="p-4 text-xs font-semibold text-slate-500 dark:text-slate-400">
-                  Current Best Price
+                  Best Landed Price
                 </td>
                 {selectedItems.map(({ variant, analysis }) => (
                   <td key={variant.variantId} className="p-4 font-mono-num font-bold text-slate-900 dark:text-white">
-                    {formatINR(analysis.currentLowestInPaise)}
+                    {formatINR(analysis.bestTotalCostInPaise ?? analysis.currentLowestInPaise)}
                     <div className="text-[11px] font-sans font-normal text-emerald-700 dark:text-emerald-400">
                       {analysis.bestRetailerName}
                     </div>
+                  </td>
+                ))}
+              </tr>
+              <tr>
+                <td className="p-4 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  Data Freshness
+                </td>
+                {selectedItems.map(({ variant, analysis }) => (
+                  <td key={variant.variantId} className="p-4 text-xs font-medium capitalize">
+                    {analysis.freshnessStatus === 'current'
+                      ? 'Fresh (<=24h)'
+                      : analysis.freshnessStatus === 'stale'
+                        ? 'Stale (>24h)'
+                        : 'Unavailable'}
                   </td>
                 ))}
               </tr>

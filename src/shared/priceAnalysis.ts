@@ -22,14 +22,30 @@ export function filterHistoryByRange(history: PricePoint[], range: TimeRangeKey)
   return history.slice(-days);
 }
 
+export function getListingTotalCostInPaise(listing: {
+  currentPriceInPaise: number | null;
+  deliveryChargeInPaise?: number | null;
+}): number | null {
+  if (listing.currentPriceInPaise === null) return null;
+  return listing.currentPriceInPaise + Math.max(0, listing.deliveryChargeInPaise ?? 0);
+}
+
+export function isListingStale(lastUpdatedIso: string, referenceNowMs = Date.now()): boolean {
+  const ts = Date.parse(lastUpdatedIso);
+  if (Number.isNaN(ts)) return true;
+  return referenceNowMs - ts > 24 * 60 * 60 * 1000;
+}
+
 export function getBestListing(variant: ProductVariant) {
   const inStockListings = variant.listings.filter(
     (l) => l.inStock && l.currentPriceInPaise !== null
   );
   if (inStockListings.length === 0) return null;
-  return inStockListings.reduce((best, curr) =>
-    (curr.currentPriceInPaise ?? Infinity) < (best.currentPriceInPaise ?? Infinity) ? curr : best
-  );
+  return inStockListings.reduce((best, curr) => {
+    const currTotal = getListingTotalCostInPaise(curr) ?? Infinity;
+    const bestTotal = getListingTotalCostInPaise(best) ?? Infinity;
+    return currTotal < bestTotal ? curr : best;
+  });
 }
 
 export function analyzeVariantPricing(
@@ -39,9 +55,31 @@ export function analyzeVariantPricing(
   const scopedHistory = filterHistoryByRange(variant.priceHistory, range);
   const bestListing = getBestListing(variant);
   const currentLowestInPaise = bestListing?.currentPriceInPaise ?? null;
+  const bestTotalCostInPaise = bestListing ? getListingTotalCostInPaise(bestListing) : null;
   const bestRetailerId: RetailerId | null = bestListing?.retailerId ?? null;
   const bestRetailerName = bestListing?.retailerName ?? 'Unavailable';
   const mrpInPaise = variant.listings[0]?.mrpInPaise ?? 0;
+
+  const sortedAvailableTotals = variant.listings
+    .filter((l) => l.inStock && l.currentPriceInPaise !== null)
+    .map((l) => getListingTotalCostInPaise(l) as number)
+    .sort((a, b) => a - b);
+
+  const priceDifferenceInPaise =
+    sortedAvailableTotals.length >= 2 ? sortedAvailableTotals[1] - sortedAvailableTotals[0] : null;
+  const savingsPctVsSecondBest =
+    sortedAvailableTotals.length >= 2 && sortedAvailableTotals[1] > 0
+      ? Math.round(((sortedAvailableTotals[1] - sortedAvailableTotals[0]) / sortedAvailableTotals[1]) * 10000) /
+        100
+      : 0;
+
+  // Freshness check relative to latest catalog observation / 24h SLA
+  const referenceAnchorMs = Math.max(Date.now(), Date.parse('2026-12-17T04:00:00.000Z'));
+  const freshnessStatus: DealAnalysis['freshnessStatus'] = !bestListing
+    ? 'unavailable'
+    : isListingStale(bestListing.lastUpdated, referenceAnchorMs)
+      ? 'stale'
+      : 'current';
 
   const dailyBestPrices: { date: string; price: number; retailerName: string }[] = [];
   let missingObservationsCount = 0;
@@ -84,6 +122,10 @@ export function analyzeVariantPricing(
       highestPriceInPaise: fallbackMax,
       averagePriceInPaise: fallbackAvg,
       currentLowestInPaise,
+      bestTotalCostInPaise,
+      priceDifferenceInPaise,
+      savingsPctVsSecondBest,
+      freshnessStatus,
       bestRetailerId,
       bestRetailerName,
       discountVsMrpPct,
@@ -217,6 +259,10 @@ export function analyzeVariantPricing(
     highestPriceInPaise,
     averagePriceInPaise,
     currentLowestInPaise,
+    bestTotalCostInPaise,
+    priceDifferenceInPaise,
+    savingsPctVsSecondBest,
+    freshnessStatus,
     bestRetailerId,
     bestRetailerName,
     discountVsMrpPct,

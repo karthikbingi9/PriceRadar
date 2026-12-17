@@ -1,16 +1,27 @@
 import type { ReactNode } from 'react';
 import {
+  Armchair,
+  BookOpen,
+  Car,
+  ChefHat,
+  Dumbbell,
+  Footprints,
+  Gamepad2,
+  Gem,
+  HardDrive,
   Headphones,
   Laptop,
   PackageOpen,
+  Printer,
+  Puzzle,
+  ShoppingBasket,
   Smartphone,
+  Sparkles,
   Speaker,
   Tv,
   Watch,
-  HardDrive,
-  Footprints,
 } from 'lucide-react';
-import type { DealRecommendation, ProductVariant } from '../shared/types';
+import type { DealRecommendation, VisualKind } from '../shared/types';
 
 export function GlassPanel({
   children,
@@ -37,7 +48,7 @@ export function ProductVisual({
   className = 'h-48',
 }: {
   imageUrl?: string;
-  svgKind: ProductVariant['svgKind'];
+  svgKind: VisualKind;
   alt: string;
   className?: string;
 }) {
@@ -60,6 +71,28 @@ export function ProductVisual({
         return <HardDrive className={cls} />;
       case 'fashion':
         return <Footprints className={cls} />;
+      case 'furniture':
+        return <Armchair className={cls} />;
+      case 'kitchen':
+        return <ChefHat className={cls} />;
+      case 'beauty':
+        return <Sparkles className={cls} />;
+      case 'grocery':
+        return <ShoppingBasket className={cls} />;
+      case 'book':
+        return <BookOpen className={cls} />;
+      case 'gaming':
+        return <Gamepad2 className={cls} />;
+      case 'sports':
+        return <Dumbbell className={cls} />;
+      case 'automotive':
+        return <Car className={cls} />;
+      case 'toy':
+        return <Puzzle className={cls} />;
+      case 'jewellery':
+        return <Gem className={cls} />;
+      case 'office':
+        return <Printer className={cls} />;
       default:
         return <PackageOpen className={cls} />;
     }

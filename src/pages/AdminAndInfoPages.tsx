@@ -5,17 +5,24 @@ import {
   CalendarDays,
   Calculator,
   CheckCircle2,
+  Clock,
+  Database,
+  GitMerge,
+  Layers,
   RefreshCw,
   RotateCw,
   Server,
   ShieldAlert,
+  Upload,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { DEMO_CATALOG } from '../shared/catalogData';
 import { formatINR, formatRelativeDate } from '../shared/formatters';
-import { analyzeVariantPricing } from '../shared/priceAnalysis';
 import { GlassPanel } from '../components/LiquidGlassPrimitives';
-import type { BackgroundJobRecord, RetailerAdapterStatus } from '../shared/types';
+import type {
+  BackgroundJobRecord,
+  PendingMatchReview,
+  RetailerAdapterStatus,
+} from '../shared/types';
 
 interface AdminOverviewResponse {
   systemHealth: {
@@ -28,11 +35,54 @@ interface AdminOverviewResponse {
     queueEngine: string;
     cacheStats: { cachedEntries: number };
   };
+  catalogAnalytics: {
+    totalIndexedProducts: number;
+    totalVariants: number;
+    amazonProducts: number;
+    flipkartProducts: number;
+    matchedProducts: number;
+    unmatchedProducts: number;
+    pendingReviewCount: number;
+    totalCategories: number;
+    populatedCategories: number;
+    totalBrands: number;
+    freshness: {
+      current: number;
+      stale: number;
+      unavailable: number;
+    };
+    storageSizeKb: number;
+    invertedIndexTokens: number;
+    recentlyUpdated: {
+      id: string;
+      slug: string;
+      name: string;
+      category: string;
+      updatedAt: string;
+      bestPriceInPaise: number | null;
+      freshnessStatus: 'current' | 'stale' | 'unavailable';
+    }[];
+  };
   dataQuality: {
     totalProducts: number;
     totalVariants: number;
     duplicateIssues: number;
     missingObservationDaysDetected: number;
+  };
+  pendingReviews: PendingMatchReview[];
+  scheduleConfig: {
+    intervalMs: number;
+    intervalMinutes: number;
+    lastCompletedSyncAt: string;
+    resumeCursorIndex: number;
+    discoveredCategoryFeedsCount: number;
+  };
+  estimatedMonthlyCost: {
+    computeAndStorageInr: number;
+    firebaseSparkTierInr: number;
+    affiliateApisInr: number;
+    optionalProductionEc2Inr: number;
+    summary: string;
   };
   retailers: RetailerAdapterStatus[];
   jobs: BackgroundJobRecord[];
@@ -42,10 +92,35 @@ interface AdminOverviewResponse {
   };
 }
 
+const SAMPLE_FEED_PAYLOAD = JSON.stringify(
+  {
+    items: [
+      {
+        title: 'Logitech MX Master 3S Wireless Performance Mouse (Graphite)',
+        brand: 'Logitech',
+        retailerId: 'amazon_in',
+        identifier: 'B0B11LJ69K',
+        modelNumber: '910-006561',
+        ean: '5099206103726',
+        category: 'Computers & Laptops',
+        sellingPriceInRupees: 8495,
+        mrpInRupees: 10995,
+        deliveryChargeInRupees: 0,
+        productUrl: 'https://www.amazon.in/dp/B0B11LJ69K',
+      },
+    ],
+  },
+  null,
+  2
+);
+
 export function AdminDashboardPage() {
   const { isAdminUser, pushToast } = useApp();
   const [overview, setOverview] = useState<AdminOverviewResponse | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [intervalMinutesInput, setIntervalMinutesInput] = useState('10');
+  const [feedJsonInput, setFeedJsonInput] = useState(SAMPLE_FEED_PAYLOAD);
+  const [importingFeed, setImportingFeed] = useState(false);
   const [flags, setFlags] = useState({
     radarAi: true,
     priceForecasting: true,
@@ -58,6 +133,9 @@ export function AdminDashboardPage() {
       const res = await fetch('/api/admin/overview');
       const data = (await res.json()) as AdminOverviewResponse;
       setOverview(data);
+      if (data.scheduleConfig?.intervalMinutes) {
+        setIntervalMinutesInput(String(data.scheduleConfig.intervalMinutes));
+      }
     } catch {
       pushToast('Failed to load operational metrics.', 'error');
     }
@@ -70,11 +148,16 @@ export function AdminDashboardPage() {
   const handleManualRefresh = async () => {
     setRefreshing(true);
     try {
-      await fetch('/api/admin/refresh', {
+      const res = await fetch('/api/admin/refresh', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
       });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        pushToast(err.error ?? 'Failed to trigger sync cycle.', 'error');
+        return;
+      }
       await loadOverview();
       pushToast('Catalog sync cycle completed.', 'success');
     } finally {
@@ -88,6 +171,58 @@ export function AdminDashboardPage() {
     pushToast('Retried dead-letter job.', 'success');
   };
 
+  const handleSaveSchedule = async (e: FormEvent) => {
+    e.preventDefault();
+    const res = await fetch('/api/admin/schedule', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ intervalMinutes: Number(intervalMinutesInput || 10) }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      pushToast(data.error ?? 'Schedule update failed.', 'error');
+      return;
+    }
+    await loadOverview();
+    pushToast(`Sync schedule updated to every ${data.intervalMinutes} min.`, 'success');
+  };
+
+  const handleReviewDecision = async (reviewId: string, decision: 'approved' | 'rejected') => {
+    const res = await fetch(`/api/admin/match-review/${encodeURIComponent(reviewId)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ decision }),
+    });
+    if (res.ok) {
+      await loadOverview();
+      pushToast(`Match review marked as ${decision}.`, 'success');
+    }
+  };
+
+  const handleImportFeed = async (e: FormEvent) => {
+    e.preventDefault();
+    setImportingFeed(true);
+    try {
+      const parsed = JSON.parse(feedJsonInput);
+      const res = await fetch('/api/admin/import-feed', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(parsed),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        pushToast(data.error ?? 'Feed import rejected.', 'error');
+        return;
+      }
+      await loadOverview();
+      pushToast(`Imported ${data.importedCount} authorized feed record(s).`, 'success');
+    } catch {
+      pushToast('Invalid JSON feed payload.', 'error');
+    } finally {
+      setImportingFeed(false);
+    }
+  };
+
   return (
     <div className="px-4 sm:px-6 pt-8 max-w-7xl mx-auto space-y-8">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
@@ -97,7 +232,7 @@ export function AdminDashboardPage() {
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
             {isAdminUser
-              ? 'Authorized administrator view — live worker health, retailer adapters, and data quality.'
+              ? 'Authorized administrator view — live marketplace index, cross-platform match queue, and scheduler.'
               : 'Read-only preview. Sign in as administrator (karthikbingi9@gmail.com) for privileged production controls.'}
           </p>
         </div>
@@ -115,41 +250,62 @@ export function AdminDashboardPage() {
 
       {overview && (
         <>
-          {/* System Health KPIs */}
+          {/* Marketplace Coverage & Health KPIs */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <GlassPanel className="p-5 space-y-1">
               <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                <Activity className="w-3.5 h-3.5 text-emerald-600" /> System Status
+                <Layers className="w-3.5 h-3.5 text-emerald-600" /> Indexed Catalog
               </div>
-              <div className="font-mono-num text-xl font-bold text-emerald-700 dark:text-emerald-400 capitalize">
-                {overview.systemHealth.status} ({overview.systemHealth.uptimeSec}s)
+              <div className="font-mono-num text-xl font-bold text-slate-900 dark:text-white">
+                {overview.catalogAnalytics.totalIndexedProducts} Products
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
+                {overview.catalogAnalytics.totalVariants} variants · {overview.catalogAnalytics.totalCategories} categories · {overview.catalogAnalytics.totalBrands} brands
               </div>
             </GlassPanel>
+
             <GlassPanel className="p-5 space-y-1">
-              <div className="text-xs text-slate-500 dark:text-slate-400">API Avg Latency</div>
-              <div className="font-mono-num text-xl font-bold text-slate-900 dark:text-white">
-                {overview.systemHealth.avgLatencyMs} ms
+              <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                <GitMerge className="w-3.5 h-3.5 text-emerald-600" /> Retailer Match Coverage
+              </div>
+              <div className="font-mono-num text-xl font-bold text-emerald-700 dark:text-emerald-400">
+                {overview.catalogAnalytics.matchedProducts} Matched
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
+                AMZ {overview.catalogAnalytics.amazonProducts} · FK {overview.catalogAnalytics.flipkartProducts} · Single {overview.catalogAnalytics.unmatchedProducts}
               </div>
             </GlassPanel>
+
             <GlassPanel className="p-5 space-y-1">
-              <div className="text-xs text-slate-500 dark:text-slate-400">Duplicate SKU Issues</div>
+              <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 text-emerald-600" /> Data Freshness
+              </div>
               <div className="font-mono-num text-xl font-bold text-slate-900 dark:text-white">
-                {overview.dataQuality.duplicateIssues}
+                {overview.catalogAnalytics.freshness.current} Fresh
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
+                Stale (&gt;24h): {overview.catalogAnalytics.freshness.stale} · Unavailable: {overview.catalogAnalytics.freshness.unavailable}
               </div>
             </GlassPanel>
+
             <GlassPanel className="p-5 space-y-1">
-              <div className="text-xs text-slate-500 dark:text-slate-400">Recorded Affiliate Clicks</div>
-              <div className="font-mono-num text-xl font-bold text-slate-900 dark:text-white">
-                {overview.affiliateAnalytics.totalRecordedClicks}
+              <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                <Database className="w-3.5 h-3.5 text-emerald-600" /> Index &amp; System Health
+              </div>
+              <div className="font-mono-num text-xl font-bold text-slate-900 dark:text-white capitalize">
+                {overview.systemHealth.status} ({overview.systemHealth.avgLatencyMs}ms)
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
+                {overview.catalogAnalytics.storageSizeKb} KB index · {overview.catalogAnalytics.invertedIndexTokens} tokens · {overview.affiliateAnalytics.totalRecordedClicks} clicks
               </div>
             </GlassPanel>
           </div>
 
-          {/* Retailer Adapters */}
+          {/* Retailer Adapters & Quota Monitoring */}
           <GlassPanel elevated className="p-6 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <Server className="w-4 h-4 text-emerald-600" /> Retailer Data Adapters
+                <Server className="w-4 h-4 text-emerald-600" /> Retailer Data Adapters &amp; Quota Usage
               </h2>
               <span className="text-xs text-slate-500 dark:text-slate-400">
                 Queue: {overview.systemHealth.queueEngine}
@@ -163,6 +319,7 @@ export function AdminDashboardPage() {
                     <th className="py-2.5 pr-4">Retailer</th>
                     <th className="py-2.5 pr-4">Phase</th>
                     <th className="py-2.5 pr-4">Mode</th>
+                    <th className="py-2.5 pr-4">Daily Quota</th>
                     <th className="py-2.5 pr-4">Rate Limit</th>
                     <th className="py-2.5">Integration Notes</th>
                   </tr>
@@ -185,6 +342,9 @@ export function AdminDashboardPage() {
                           <span className="text-amber-700 dark:text-amber-400">Demonstration</span>
                         )}
                       </td>
+                      <td className="py-3 pr-4 font-mono-num text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        {r.requestsUsedToday ?? 0} / {r.dailyQuotaLimit ?? '—'}
+                      </td>
                       <td className="py-3 pr-4 font-mono-num text-slate-600 dark:text-slate-300">
                         {r.rateLimitPerMin}/min
                       </td>
@@ -194,7 +354,174 @@ export function AdminDashboardPage() {
                 </tbody>
               </table>
             </div>
+
+            <div className="rounded-xl bg-white/50 dark:bg-white/5 border border-slate-200/70 dark:border-white/10 px-4 py-3 text-xs text-slate-600 dark:text-slate-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                Estimated Infrastructure Cost:
+              </span>
+              <span>{overview.estimatedMonthlyCost.summary}</span>
+            </div>
           </GlassPanel>
+
+          {/* Pending Cross-Platform Match Review Queue + Recently Updated */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <GlassPanel className="lg:col-span-6 p-6 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                  Cross-Platform Match Review Queue ({overview.catalogAnalytics.pendingReviewCount} Pending)
+                </h2>
+              </div>
+              {overview.pendingReviews.length === 0 ? (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  No borderline matches (60–84% confidence) currently await review. Exact GTIN/model matches auto-merge at &gt;=85%.
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {overview.pendingReviews.map((rev) => (
+                    <div
+                      key={rev.id}
+                      className="rounded-2xl p-3.5 bg-white/60 dark:bg-white/5 border border-slate-200/70 dark:border-white/10 space-y-2 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold font-mono-num text-amber-700 dark:text-amber-400">
+                          Confidence {rev.confidence}% · {rev.status.toUpperCase()}
+                        </span>
+                        <span className="text-slate-400">{formatRelativeDate(rev.createdAt)}</span>
+                      </div>
+                      <div className="text-slate-800 dark:text-slate-200">
+                        <div>Amazon: {rev.amazonTitle} ({formatINR(rev.amazonPriceInPaise)})</div>
+                        <div>Flipkart: {rev.flipkartTitle} ({formatINR(rev.flipkartPriceInPaise)})</div>
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Signals: {rev.reasons.join(' · ')}
+                      </div>
+                      {rev.status === 'pending' && (
+                        <div className="flex items-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => void handleReviewDecision(rev.id, 'approved')}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold"
+                          >
+                            Approve Merge
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleReviewDecision(rev.id, 'rejected')}
+                            className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-white/15 text-slate-700 dark:text-slate-300 font-semibold"
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </GlassPanel>
+
+            <GlassPanel className="lg:col-span-6 p-6 space-y-4">
+              <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                Recently Updated Products
+              </h2>
+              <div className="space-y-2.5">
+                {overview.catalogAnalytics.recentlyUpdated.map((item) => (
+                  <div
+                    key={item.id}
+                    className="rounded-xl p-3 bg-white/60 dark:bg-white/5 border border-slate-200/70 dark:border-white/10 flex items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-slate-900 dark:text-white truncate">
+                        {item.name}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {item.category} · {formatRelativeDate(item.updatedAt)} ·{' '}
+                        <span
+                          className={
+                            item.freshnessStatus === 'current'
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : item.freshnessStatus === 'stale'
+                                ? 'text-amber-700 dark:text-amber-400'
+                                : 'text-red-600 dark:text-red-400'
+                          }
+                        >
+                          {item.freshnessStatus}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="font-mono-num font-bold text-slate-900 dark:text-white shrink-0">
+                      {item.bestPriceInPaise !== null ? formatINR(item.bestPriceInPaise) : 'Unavailable'}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </GlassPanel>
+          </div>
+
+          {/* Sync Schedule & Authorized Feed Import */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <GlassPanel className="lg:col-span-5 p-6 space-y-4">
+              <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                Background Sync Schedule &amp; Checkpoint
+              </h2>
+              <form onSubmit={handleSaveSchedule} className="space-y-3 text-xs">
+                <label className="block space-y-1">
+                  <span className="font-semibold text-slate-700 dark:text-slate-300">
+                    Refresh Interval (Minutes, 5–1440)
+                  </span>
+                  <div className="flex gap-2">
+                    <input
+                      type="number"
+                      min={5}
+                      max={1440}
+                      value={intervalMinutesInput}
+                      onChange={(e) => setIntervalMinutesInput(e.target.value)}
+                      className="flex-1 rounded-xl bg-white/80 dark:bg-slate-900 border border-slate-200 dark:border-white/10 px-3 py-2 text-sm font-mono-num"
+                    />
+                    <button
+                      type="submit"
+                      className="px-4 py-2 rounded-xl bg-slate-900 dark:bg-emerald-600 text-white font-semibold"
+                    >
+                      Save
+                    </button>
+                  </div>
+                </label>
+                <div className="text-slate-500 dark:text-slate-400 space-y-1 font-mono-num">
+                  <div>Last Completed Sync: {formatRelativeDate(overview.scheduleConfig.lastCompletedSyncAt)}</div>
+                  <div>Resume Cursor Index: {overview.scheduleConfig.resumeCursorIndex}</div>
+                  <div>Discovered Category Feeds: {overview.scheduleConfig.discoveredCategoryFeedsCount}</div>
+                </div>
+              </form>
+            </GlassPanel>
+
+            <GlassPanel className="lg:col-span-7 p-6 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Upload className="w-4 h-4 text-emerald-600" /> Authorized Catalog Feed Ingestion (JSON)
+                </h2>
+              </div>
+              <form onSubmit={handleImportFeed} className="space-y-3">
+                <textarea
+                  rows={6}
+                  value={feedJsonInput}
+                  onChange={(e) => setFeedJsonInput(e.target.value)}
+                  aria-label="Authorized JSON feed payload"
+                  className="w-full rounded-xl bg-white/80 dark:bg-slate-900 border border-slate-200 dark:border-white/10 p-3 font-mono-num text-xs text-slate-800 dark:text-slate-200"
+                />
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Validates Amazon/Flipkart domain ownership, normalizes categories, and runs cross-platform matching.
+                  </span>
+                  <button
+                    type="submit"
+                    disabled={importingFeed}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shrink-0 disabled:opacity-60"
+                  >
+                    {importingFeed ? 'Importing…' : 'Ingest Authorized Feed'}
+                  </button>
+                </div>
+              </form>
+            </GlassPanel>
+          </div>
 
           {/* Background Jobs & Feature Flags */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

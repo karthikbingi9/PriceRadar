@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   ArrowRight,
   BellRing,
@@ -13,7 +13,6 @@ import { useApp } from '../context/AppContext';
 import { DEMO_CATALOG } from '../shared/catalogData';
 import { formatINR } from '../shared/formatters';
 import { analyzeVariantPricing } from '../shared/priceAnalysis';
-import { searchCatalogProducts } from '../shared/matching';
 import { GlassPanel, SkeletonCard } from '../components/LiquidGlassPrimitives';
 import { ProductCard } from '../components/ProductCard';
 import type { ProductRecord } from '../shared/types';
@@ -47,13 +46,17 @@ export function HomePage({
   const { searchHistory, recordSearchQuery } = useApp();
   const [query, setQuery] = useState('');
   const [showSuggestions, setShowSuggestions] = useState(false);
-  const [activeTab, setActiveTab] = useState<'best' | 'drops' | 'trending'>('best');
+  const [activeTab, setActiveTab] = useState<'best' | 'drops' | 'recent' | 'trending'>('best');
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [dealsData, setDealsData] = useState<{
     todaysBest: ProductRecord[];
     biggestDrops: ProductRecord[];
+    recentlyAdded: ProductRecord[];
     trending: ProductRecord[];
   } | null>(null);
+  const [suggestions, setSuggestions] = useState<
+    { id: string; slug: string; name: string; bestPriceInPaise: number | null }[]
+  >([]);
   const [loading, setLoading] = useState(true);
   const [urlError, setUrlError] = useState('');
 
@@ -66,6 +69,7 @@ export function HomePage({
         setDealsData({
           todaysBest: data.todaysBest ?? [],
           biggestDrops: data.biggestDrops ?? [],
+          recentlyAdded: data.recentlyAdded ?? [],
           trending: data.trending ?? [],
         });
         setLoading(false);
@@ -75,6 +79,7 @@ export function HomePage({
         setDealsData({
           todaysBest: DEMO_CATALOG.slice(0, 6),
           biggestDrops: DEMO_CATALOG.slice(0, 6),
+          recentlyAdded: DEMO_CATALOG.slice(0, 6),
           trending: DEMO_CATALOG.filter((p) => p.trending),
         });
         setLoading(false);
@@ -84,9 +89,19 @@ export function HomePage({
     };
   }, []);
 
-  const suggestions = useMemo(() => {
-    if (!query.trim()) return [];
-    return searchCatalogProducts(DEMO_CATALOG, query).slice(0, 5);
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!trimmed || trimmed.startsWith('http')) {
+      setSuggestions([]);
+      return;
+    }
+    const timer = setTimeout(() => {
+      fetch(`/api/products/suggest?q=${encodeURIComponent(trimmed)}`)
+        .then((r) => r.json())
+        .then((d) => setSuggestions(d.suggestions ?? []))
+        .catch(() => setSuggestions([]));
+    }, 150);
+    return () => clearTimeout(timer);
   }, [query]);
 
   const handleHeroSearch = async (e: FormEvent) => {
@@ -132,7 +147,9 @@ export function HomePage({
       ? dealsData?.todaysBest ?? []
       : activeTab === 'drops'
         ? dealsData?.biggestDrops ?? []
-        : dealsData?.trending ?? [];
+        : activeTab === 'recent'
+          ? dealsData?.recentlyAdded ?? []
+          : dealsData?.trending ?? [];
 
   return (
     <div className="space-y-20">
@@ -216,20 +233,18 @@ export function HomePage({
                       <div className="px-2 text-[11px] font-semibold text-slate-400">
                         Matching Products
                       </div>
-                      {suggestions.map(({ product }) => (
+                      {suggestions.map((s) => (
                         <button
-                          key={product.id}
+                          key={s.id}
                           type="button"
-                          onMouseDown={() => onNavigate(`/product/${product.slug}`)}
+                          onMouseDown={() => onNavigate(`/product/${s.slug}`)}
                           className="w-full text-left px-3 py-2 rounded-xl hover:bg-slate-900/5 dark:hover:bg-white/10 flex items-center justify-between text-sm transition-colors"
                         >
                           <span className="font-medium text-slate-900 dark:text-white">
-                            {product.name}
+                            {s.name}
                           </span>
                           <span className="font-mono-num text-xs text-emerald-700 dark:text-emerald-400">
-                            {formatINR(
-                              analyzeVariantPricing(product.variants[0], '90d').currentLowestInPaise
-                            )}
+                            {formatINR(s.bestPriceInPaise)}
                           </span>
                         </button>
                       ))}
@@ -355,6 +370,7 @@ export function HomePage({
             {[
               { key: 'best', label: "Today's Best" },
               { key: 'drops', label: 'Biggest Drops' },
+              { key: 'recent', label: 'Recently Added' },
               { key: 'trending', label: 'Trending' },
             ].map((tab) => (
               <button
