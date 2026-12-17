@@ -1,0 +1,22 @@
+{
+  "name": "PriceRadar — Indian Price Intelligence",
+  "short_name": "PriceRadar",
+  "description": "Compare prices across Amazon India and Flipkart, track verified price history, and receive price-drop alerts.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#070a0f",
+  "theme_color": "#059669",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    { "name": "Today's Deals", "url": "/deals" },
+    { "name": "Watchlist", "url": "/watchlist" },
+    { "name": "Price Alerts", "url": "/alerts" }
+  ]
+}

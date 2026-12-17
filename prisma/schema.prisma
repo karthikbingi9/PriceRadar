@@ -1,0 +1,215 @@
+// Reference PostgreSQL Prisma schema for AWS/Docker self-hosted deployments.
+// Active AI Studio runtime uses Cloud Firestore (firebase-applet-config.json) + firestore.rules.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  USER
+  ADMIN
+}
+
+enum AlertType {
+  TARGET_PRICE
+  PERCENTAGE_DROP
+  HISTORICAL_LOW
+  RESTOCK
+}
+
+enum DeliveryStatus {
+  DELIVERED
+  QUEUED
+  DEDUPLICATED
+  FAILED
+}
+
+model User {
+  id            String          @id @default(cuid())
+  email         String          @unique
+  name          String?
+  passwordHash  String?
+  role          UserRole        @default(USER)
+  plan          String          @default("free")
+  emailAlerts   Boolean         @default(true)
+  pushAlerts    Boolean         @default(false)
+  telegramId    String?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+  watchlists    Watchlist[]
+  alerts        PriceAlert[]
+  notifications Notification[]
+  searchLogs    SearchHistory[]
+}
+
+model Retailer {
+  id             String           @id
+  name           String
+  domain         String           @unique
+  adapterMode    String           @default("demonstration")
+  affiliateTag   String?
+  enabled        Boolean          @default(true)
+  listings       ProductListing[]
+  priceHistory   PriceHistory[]
+  affiliateClick AffiliateClick[]
+}
+
+model Product {
+  id               String           @id @default(cuid())
+  slug             String           @unique
+  name             String
+  brand            String
+  category         String
+  shortDescription String
+  trending         Boolean          @default(false)
+  featuredDeal     Boolean          @default(false)
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+  variants         ProductVariant[]
+  watchlists       Watchlist[]
+  alerts           PriceAlert[]
+
+  @@index([category, brand])
+}
+
+model ProductVariant {
+  id           String           @id @default(cuid())
+  productId    String
+  sku          String           @unique
+  modelNumber  String
+  asin         String?
+  fsn          String?
+  storage      String?
+  ram          String?
+  color        String
+  imageUrl     String?
+  specsJson    Json
+  product      Product          @relation(fields: [productId], references: [id], onDelete: Cascade)
+  listings     ProductListing[]
+  priceHistory PriceHistory[]
+  watchlists   Watchlist[]
+  alerts       PriceAlert[]
+
+  @@index([asin])
+  @@index([fsn])
+  @@index([modelNumber])
+}
+
+model ProductListing {
+  id               String         @id @default(cuid())
+  variantId        String
+  retailerId       String
+  sellerName       String
+  currentPricePaise Int?
+  mrpPaise         Int
+  inStock          Boolean        @default(true)
+  deliveryEstimate String
+  rating           Float?
+  reviewCount      Int?
+  productUrl       String
+  sourceMode       String         @default("demonstration")
+  lastVerifiedAt   DateTime       @default(now())
+  variant          ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  retailer         Retailer       @relation(fields: [retailerId], references: [id], onDelete: Cascade)
+
+  @@unique([variantId, retailerId])
+  @@index([currentPricePaise])
+}
+
+model PriceHistory {
+  id             String         @id @default(cuid())
+  variantId      String
+  retailerId     String
+  observedDate   DateTime       @db.Date
+  pricePaise     Int?
+  observationNote String?
+  recordedAt     DateTime       @default(now())
+  variant        ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  retailer       Retailer       @relation(fields: [retailerId], references: [id], onDelete: Cascade)
+
+  @@unique([variantId, retailerId, observedDate])
+  @@index([variantId, observedDate])
+}
+
+model Watchlist {
+  id             String         @id @default(cuid())
+  userId         String
+  productId      String
+  variantId      String
+  collectionName String         @default("General")
+  savedPricePaise Int
+  targetPricePaise Int
+  notes          String?
+  createdAt      DateTime       @default(now())
+  user           User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  product        Product        @relation(fields: [productId], references: [id], onDelete: Cascade)
+  variant        ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, variantId])
+}
+
+model PriceAlert {
+  id               String    @id @default(cuid())
+  userId           String
+  productId        String
+  variantId        String
+  alertType        AlertType
+  targetPricePaise Int?
+  dropPercentage   Int?
+  channels         String[]
+  frequency        String    @default("instant")
+  active           Boolean   @default(true)
+  lastTriggeredAt  DateTime?
+  createdAt        DateTime  @default(now())
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  product          Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  variant          ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+}
+
+model Notification {
+  id             String         @id @default(cuid())
+  userId         String
+  productId      String
+  title          String
+  message        String
+  channel        String
+  deliveryStatus DeliveryStatus @default(DELIVERED)
+  dedupeKey      String         @unique
+  read           Boolean        @default(false)
+  createdAt      DateTime       @default(now())
+  user           User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model SearchHistory {
+  id        String   @id @default(cuid())
+  userId    String
+  query     String
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model AffiliateClick {
+  id                     String   @id @default(cuid())
+  productId              String
+  variantId              String
+  retailerId             String
+  affiliateTagConfigured Boolean  @default(false)
+  clickedAt              DateTime @default(now())
+  retailer               Retailer @relation(fields: [retailerId], references: [id], onDelete: Cascade)
+}
+
+model BackgroundJob {
+  id         String    @id @default(cuid())
+  queueName  String
+  status     String
+  attempts   Int       @default(0)
+  lastError  String?
+  startedAt  DateTime?
+  finishedAt DateTime?
+  createdAt  DateTime  @default(now())
+}

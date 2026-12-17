@@ -1,0 +1,277 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable Hardened Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'karthikbingi9@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Entity Validation Blueprints
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'role', 'plan',
+          'emailAlerts', 'pushAlerts', 'alertFrequency', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'role', 'plan',
+          'emailAlerts', 'pushAlerts', 'telegramChatId', 'alertFrequency', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && isValidId(data.uid) && data.uid == userId
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.role is string && data.role in ['user', 'admin']
+        && data.plan is string && data.plan in ['free', 'pro']
+        && data.emailAlerts is bool
+        && data.pushAlerts is bool
+        && (!('telegramChatId' in data) || (data.telegramChatId is string && data.telegramChatId.size() <= 64))
+        && data.alertFrequency is string && data.alertFrequency in ['instant', 'daily_digest', 'weekly_digest']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWatchlistItem(data, userId, itemId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'productId', 'variantId', 'collectionName',
+          'targetPrice', 'savedPrice', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'productId', 'variantId', 'collectionName',
+          'targetPrice', 'savedPrice', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && isValidId(data.id) && data.id == itemId
+        && data.userId is string && isValidId(data.userId) && data.userId == userId
+        && data.productId is string && isValidId(data.productId)
+        && data.variantId is string && isValidId(data.variantId)
+        && data.collectionName is string && data.collectionName.size() >= 1 && data.collectionName.size() <= 64
+        && data.targetPrice is number && data.targetPrice >= 0 && data.targetPrice <= 10000000
+        && data.savedPrice is number && data.savedPrice >= 0 && data.savedPrice <= 10000000
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPriceAlert(data, userId, alertId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'productId', 'variantId', 'alertType',
+          'channels', 'frequency', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'productId', 'variantId', 'alertType',
+          'targetPrice', 'dropPercentage', 'channels', 'frequency', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && isValidId(data.id) && data.id == alertId
+        && data.userId is string && isValidId(data.userId) && data.userId == userId
+        && data.productId is string && isValidId(data.productId)
+        && data.variantId is string && isValidId(data.variantId)
+        && data.alertType is string && data.alertType in ['target_price', 'percentage_drop', 'historical_low', 'restock']
+        && (!('targetPrice' in data) || (data.targetPrice is number && data.targetPrice >= 0 && data.targetPrice <= 10000000))
+        && (!('dropPercentage' in data) || (data.dropPercentage is number && data.dropPercentage >= 1 && data.dropPercentage <= 95))
+        && data.channels is list && data.channels.size() >= 1 && data.channels.size() <= 4
+        && data.channels[0] is string && data.channels.hasOnly(['in_app', 'email', 'push', 'telegram'])
+        && data.frequency is string && data.frequency in ['instant', 'daily_digest']
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data, userId, notificationId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'productId', 'title', 'message',
+          'channel', 'deliveryStatus', 'read', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'productId', 'title', 'message',
+          'channel', 'deliveryStatus', 'read', 'createdAt'
+        ])
+        && data.id is string && isValidId(data.id) && data.id == notificationId
+        && data.userId is string && isValidId(data.userId) && data.userId == userId
+        && data.productId is string && isValidId(data.productId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
+        && data.channel is string && data.channel in ['in_app', 'email', 'push', 'telegram']
+        && data.deliveryStatus is string && data.deliveryStatus in ['delivered', 'queued', 'deduplicated']
+        && data.read is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSearchHistory(data, userId, entryId) {
+      return data.keys().hasAll(['id', 'userId', 'query', 'createdAt'])
+        && data.keys().hasOnly(['id', 'userId', 'query', 'createdAt'])
+        && data.id is string && isValidId(data.id) && data.id == entryId
+        && data.userId is string && isValidId(data.userId) && data.userId == userId
+        && data.query is string && data.query.size() >= 1 && data.query.size() <= 200
+        && data.createdAt is timestamp;
+    }
+
+    // Startup connection probe (read-only, zero PII)
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Admin registry (server/console managed)
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list, write: if false;
+    }
+
+    // User Profiles (PII Isolated to Owner or Admin)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().role == 'user'
+        && incoming().plan == 'free'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().plan == existing().plan
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'emailAlerts', 'pushAlerts', 'telegramChatId', 'alertFrequency', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
+
+      // Watchlists Subcollection
+      match /watchlists/{itemId} {
+        allow get: if isValidId(userId) && isValidId(itemId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) && resource.data.userId == request.auth.uid || isAdmin());
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(itemId)
+          && isOwner(userId)
+          && isValidWatchlistItem(incoming(), userId, itemId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(itemId)
+          && isValidWatchlistItem(incoming(), userId, itemId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().productId == existing().productId
+          && incoming().variantId == existing().variantId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (isAdmin() || (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['collectionName', 'targetPrice', 'notes', 'updatedAt'])
+          ));
+        allow delete: if isValidId(userId) && isValidId(itemId) && (isOwner(userId) || isAdmin());
+      }
+
+      // Price Alerts Subcollection
+      match /alerts/{alertId} {
+        allow get: if isValidId(userId) && isValidId(alertId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) && resource.data.userId == request.auth.uid || isAdmin());
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(alertId)
+          && isOwner(userId)
+          && isValidPriceAlert(incoming(), userId, alertId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(alertId)
+          && isValidPriceAlert(incoming(), userId, alertId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().productId == existing().productId
+          && incoming().variantId == existing().variantId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (isAdmin() || (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'alertType', 'targetPrice', 'dropPercentage', 'channels', 'frequency', 'active', 'updatedAt'
+            ])
+          ));
+        allow delete: if isValidId(userId) && isValidId(alertId) && (isOwner(userId) || isAdmin());
+      }
+
+      // Notifications Subcollection
+      match /notifications/{notificationId} {
+        allow get: if isValidId(userId) && isValidId(notificationId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) && resource.data.userId == request.auth.uid || isAdmin());
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(notificationId)
+          && isOwner(userId)
+          && isValidNotification(incoming(), userId, notificationId)
+          && incoming().createdAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(notificationId)
+          && isValidNotification(incoming(), userId, notificationId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && (isAdmin() || (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['read'])
+          ));
+        allow delete: if isValidId(userId) && isValidId(notificationId) && (isOwner(userId) || isAdmin());
+      }
+
+      // Search History Subcollection
+      match /searchHistory/{entryId} {
+        allow get: if isValidId(userId) && isValidId(entryId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) && resource.data.userId == request.auth.uid || isAdmin());
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(entryId)
+          && isOwner(userId)
+          && isValidSearchHistory(incoming(), userId, entryId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(entryId) && (isOwner(userId) || isAdmin());
+      }
+    }
+  }
+}

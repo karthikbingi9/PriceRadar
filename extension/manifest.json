@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "PriceRadar — India Price Intelligence",
+  "version": "1.0.0",
+  "description": "Check PriceRadar Deal Scores and historical prices on Amazon.in and Flipkart product pages.",
+  "permissions": ["activeTab"],
+  "host_permissions": [
+    "https://www.amazon.in/*",
+    "https://www.flipkart.com/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "PriceRadar Deal Check"
+  }
+}
